@@ -494,30 +494,39 @@
     nameInput.dispatchEvent(new Event('input'));
   }
 
-  /* ---------------- Nhạc (tạo bằng Web Audio, không cần file) ---------------- */
+  /* ---------------- Nhạc nền (file music.m4a, lặp lại) ---------------- */
   const music = (() => {
     const AC = window.AudioContext || window.webkitAudioContext;
-    let ctx = null, master, bus, timer = 0, next = 0, step = 0, on = false;
+    const SONG_VOL = 0.8;
+    let ctx = null, master, bus, songGain = null, audio = null, on = false, pauseT = 0;
     const btn = $('#music');
-    const spb = 60 / 76 / 2;
     const f = (m) => 440 * Math.pow(2, (m - 69) / 12);
-    const CHORDS = [[48, 55, 64, 67, 71], [45, 52, 60, 64, 67], [41, 48, 57, 60, 64], [43, 50, 59, 62, 67]];
-    const ARP = [1, 2, 3, 4, 3, 2, 3, 2];
-    const MEL = [76, 0, 74, 0, 72, 0, 74, 76, 72, 0, 0, 0, 69, 0, 72, 0, 69, 0, 72, 74, 76, 0, 74, 0, 74, 0, 0, 71, 0, 72, 74, 0];
 
     function init() {
-      if (ctx) return true;
-      if (!AC) return false;
-      ctx = new AC();
-      master = ctx.createGain(); master.gain.value = 0;
-      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3400;
-      const delay = ctx.createDelay(1); delay.delayTime.value = spb * 1.5;
-      const fb = ctx.createGain(); fb.gain.value = 0.3;
-      const wet = ctx.createGain(); wet.gain.value = 0.3;
-      bus = ctx.createGain();
-      bus.connect(lp); bus.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(wet); wet.connect(lp);
-      lp.connect(master); master.connect(ctx.destination);
+      if (audio) return true;
+      audio = new Audio('music.m4a');
+      audio.loop = true; audio.preload = 'auto';
+      audio.setAttribute('playsinline', '');
+      if (AC) {
+        try {
+          ctx = new AC();
+          master = ctx.createGain(); master.gain.value = 0.9; master.connect(ctx.destination);
+          bus = ctx.createGain(); bus.connect(master);
+          songGain = ctx.createGain(); songGain.gain.value = 0;
+          ctx.createMediaElementSource(audio).connect(songGain);
+          songGain.connect(ctx.destination);
+        } catch (e) { ctx = null; songGain = null; }
+      }
       return true;
+    }
+    // Tăng/giảm âm lượng mượt (Web Audio nếu có, không thì dùng audio.volume)
+    function fade(to, sec) {
+      if (songGain) {
+        const t = ctx.currentTime, g = songGain.gain;
+        g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(to, t + sec);
+      } else {
+        audio.volume = to;
+      }
     }
     function note(freq, t, dur, vol, type) {
       const o = ctx.createOscillator(), g = ctx.createGain();
@@ -528,57 +537,44 @@
       o.connect(g); g.connect(bus);
       o.start(t); o.stop(t + dur + 0.05);
     }
-    function play(s, t) {
-      const chord = CHORDS[Math.floor(s / 8) % 4];
-      if (s % 8 === 0) note(f(chord[0] - 12), t, 2.8, 0.09, 'triangle');
-      note(f(chord[ARP[s % 8]]), t, 1.4, 0.045, 'sine');
-      const m = MEL[s % 32];
-      if (m && Math.floor(s / 32) % 2 === 1) {
-        note(f(m), t, 1.8, 0.07, 'sine');
-        note(f(m) * 2, t, 0.6, 0.012, 'sine');
-      }
-    }
-    function schedule() {
-      while (next < ctx.currentTime + 0.25) { play(step, next); next += spb; step++; }
-    }
     function setBtn() {
       btn.setAttribute('aria-pressed', String(on));
       btn.setAttribute('aria-label', on ? 'Tắt nhạc' : 'Bật nhạc');
     }
     function start() {
       if (!init()) return;
-      ctx.resume();
+      if (ctx) ctx.resume();
       if (on) return;
       on = true; setBtn();
-      next = ctx.currentTime + 0.08;
-      clearInterval(timer); timer = setInterval(schedule, 60);
-      master.gain.cancelScheduledValues(ctx.currentTime);
-      master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
-      master.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.8);
+      clearTimeout(pauseT);
+      const pr = audio.play();
+      if (pr && pr.catch) pr.catch(() => { on = false; setBtn(); });
+      fade(SONG_VOL, 1.2);
     }
     function stop() {
       if (!on) return;
       on = false; setBtn();
-      master.gain.cancelScheduledValues(ctx.currentTime);
-      master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
-      master.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.6);
-      setTimeout(() => { if (!on) clearInterval(timer); }, 700);
+      fade(0, 0.6);
+      clearTimeout(pauseT);
+      pauseT = setTimeout(() => { if (!on) audio.pause(); }, songGain ? 650 : 0);
     }
     function chime() {
       if (!on || !ctx) return;
       const t = ctx.currentTime + 0.5;
-      [84, 88, 91, 96].forEach((m, i) => note(f(m), t + i * 0.09, 1.6, 0.05, 'sine'));
+      [84, 88, 91, 96].forEach((m, i) => note(f(m), t + i * 0.09, 1.6, 0.03, 'sine'));
     }
     function tick() {
       if (!on || !ctx) return;
-      note(f(91), ctx.currentTime, 0.4, 0.03, 'triangle');
+      note(f(91), ctx.currentTime, 0.4, 0.02, 'triangle');
     }
     btn.addEventListener('click', () => {
       if (on) { stop(); store.set('music', 'off'); } else { start(); store.set('music', 'on'); }
     });
+    // Ẩn tab thì tạm dừng, quay lại thì phát tiếp
     document.addEventListener('visibilitychange', () => {
-      if (!ctx) return;
-      if (document.hidden) ctx.suspend(); else if (on) ctx.resume();
+      if (!audio) return;
+      if (document.hidden) { audio.pause(); if (ctx) ctx.suspend(); }
+      else if (on) { if (ctx) ctx.resume(); const pr = audio.play(); if (pr && pr.catch) pr.catch(() => {}); }
     });
     return { start, stop, chime, tick, isOn: () => on };
   })();
